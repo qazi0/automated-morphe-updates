@@ -1,0 +1,11 @@
+{
+  "provisioned": false,
+  "api": null,
+  "abi": null,
+  "youtube_package": null,
+  "youtube_certificate_sha256": null,
+  "google_certificate_sha256": null,
+  "installed_version_code": null,
+  "initial_device_flow_verified": false,
+  "automatic_publication": false
+}

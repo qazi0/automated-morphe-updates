@@ -1,0 +1,23 @@
+# Local handoffs contain device identifiers and personal context.
+AGENTS.md
+START_HERE.md
+STATE.md
+HANDOFF.md
+USER_ACTION_REQUIRED.md
+__pycache__/
+*.pyc
+*.apk
+*.apkm
+*.xapk
+*.apks
+*.jar
+*.mpp
+*.p12
+*.pfx
+*.jks
+*.bks
+*.keystore
+.env*
+work/
+output/
+local/

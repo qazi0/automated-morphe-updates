@@ -1,0 +1,186 @@
+name: Private Morphe updates
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      probe_source:
+        description: Test normal original APK acquisition without signing or installation
+        type: boolean
+        default: false
+      emulator_build:
+        description: Build and sign an isolated emulator APK without production secrets
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: morphe-updates
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  emulator-build:
+    if: github.event.repository.private == true && inputs.emulator_build == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Discover, acquire, patch and sign emulator candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/emulator_ci.py --work "$RUNNER_TEMP/morphe-emulator" --out emulator-candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: emulator-only-signed-candidate
+          path: |
+            emulator-candidate/youtube-morphe-arm64-v8a.apk
+            emulator-candidate/manifest.json
+            emulator-candidate/SHA256SUMS
+            emulator-candidate/patch-result.json
+            emulator-candidate/EMULATOR_ONLY.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  discover:
+    if: github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.discovery.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify input and identity contracts
+        run: python3 -m unittest discover -s tests -v
+      - id: discovery
+        name: Discover official stable inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/discover.py --out plan/plan.json --cache "$RUNNER_TEMP/morphe-discovery"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: discovery
+          path: plan/plan.json
+          retention-days: 3
+          if-no-files-found: error
+
+  patch:
+    needs: discover
+    if: needs.discover.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: discovery
+          path: plan
+      - name: Install pinned Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Download original, validate and patch unsigned
+        run: python3 scripts/build.py --plan plan/plan.json --work "$RUNNER_TEMP/morphe-build" --out candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-candidate
+          path: candidate/
+          retention-days: 30
+          if-no-files-found: error
+
+  source-probe:
+    needs: discover
+    if: inputs.probe_source == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: discovery
+          path: plan
+      - name: Install pinned Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Test original source access without credentials
+        run: python3 scripts/probe_source.py --plan plan/plan.json --out source-probe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: original-source-probe
+          path: source-probe/
+          retention-days: 30
+          if-no-files-found: error
+
+  sign:
+    needs: patch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-candidate
+          path: candidate
+      - name: Install pinned Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Sign with existing installed identity
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY_B64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
+        run: python3 scripts/sign.py --input candidate --out signed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-candidate
+          path: signed/
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-candidate
+          path: signed
+      - name: Install pinned Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Validate and publish to private release feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish.py --input signed
